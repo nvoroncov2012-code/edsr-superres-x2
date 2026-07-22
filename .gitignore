@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Datasets & large artifacts (do NOT commit)
+*.h5
+*.hdf5
+data/
+runs/
+test_output/
+
+# Hardware-specific TensorRT engines (rebuild locally from the .onnx)
+*.engine
+*.trt
+
+# Keep the small portable weights (~5 MB) and the .onnx — force-add if needed:
+#   git add -f checkpoints/edsr_x2_perceptual.pth checkpoints/edsr_x2.onnx
+
+# OS / editor
+.DS_Store
+*.swp
+.idea/
+.vscode/

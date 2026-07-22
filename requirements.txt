@@ -1,0 +1,17 @@
+# Core (inference + training). Tested with Python 3.12 on an RTX 5070 (CUDA 13).
+# Install a CUDA-matched torch build from https://pytorch.org for your system.
+torch>=2.5
+torchvision>=0.20
+torchmetrics>=1.4
+numpy>=1.26
+opencv-python-headless>=4.9
+h5py>=3.10
+Pillow>=10.0
+scikit-image>=0.24
+matplotlib>=3.8
+tqdm>=4.66
+
+# Optional — only for the TensorRT speed path (src/export_onnx.py, build_engine.py)
+# onnx>=1.16
+# onnxruntime-gpu>=1.18
+# tensorrt>=10.0
