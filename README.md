@@ -36,15 +36,22 @@ comparison strips in [`assets/`](assets/)). Metrics are a compass, not the map.
 
 | Backend                | Latency  | FPS   | Peak VRAM |
 |------------------------|----------|-------|-----------|
-| torch fp16 (eager)     | 276.9 ms | 3.6   | 2.98 GB   |
-| + channels_last        | 211.5 ms | 4.7   | 2.75 GB   |
-| + torch.compile        | 153.7 ms | 6.5   | 0.03 GB   |
-| **+ TensorRT fp16**    | **75.7 ms** | **13.2** | **0.15 GB** |
+| torch fp16 (eager)     | 277.0 ms | 3.6   | 4.81 GB   |
+| + channels_last        | 211.6 ms | 4.7   | 3.28 GB   |
+| + torch.compile        | 154.1 ms | 6.5   | 3.30 GB   |
+| **+ TensorRT fp16**    | **75.8 ms** | **13.2** | 5.94 GB   |
 
-**3.7× faster** than the naive baseline, at ~0.15 GB VRAM. EDSR at this resolution
-is memory-bound, so the win comes from layout + kernel fusion, not raw FLOPs.
-All numbers are measured live by [`src/benchmark_speed.py`](src/benchmark_speed.py) —
-nothing is hard-coded, so they reflect *your* card.
+**3.7× faster** than the naive baseline. EDSR at this resolution is memory-bound
+(the 64-channel activations at 1080p dominate), so the win comes from layout +
+kernel fusion, not raw FLOPs — and VRAM stays in the 3–6 GB range across backends.
+TensorRT is the fastest but not the lightest here: it reserves a large workspace
+pool (tunable via `--workspace-gb` in `build_engine.py`).
+
+Peak VRAM is the process's real device footprint, sampled from `mem_get_info()`
+during the timed loop — not `max_memory_allocated()`, which only sees the PyTorch
+caching allocator and misses TensorRT / cudagraph pools entirely. All numbers are
+measured live by [`src/benchmark_speed.py`](src/benchmark_speed.py), so they
+reflect *your* card.
 
 ---
 

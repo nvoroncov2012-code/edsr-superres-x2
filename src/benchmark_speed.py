@@ -18,14 +18,20 @@ Usage:
 """
 
 import argparse
+import gc
 import statistics
+import threading
+import time
 
-import numpy as np
 import torch
 
 from model import EDSR
 
 DEVICE = "cuda"
+
+# Free device memory at import time, before we allocate anything. Peak usage is
+# reported relative to this so it reflects *our* footprint, not the whole card.
+_BASE_FREE = None
 
 
 def load_model(ckpt_path):
@@ -41,7 +47,24 @@ def timeit(fn, x, n_iters=30, warmup=8):
     for _ in range(warmup):
         fn(x)
     torch.cuda.synchronize()
-    torch.cuda.reset_peak_memory_stats()
+
+    # Poll real device memory from a side thread while the timed loop runs.
+    # torch.cuda.max_memory_allocated() only counts the PyTorch caching
+    # allocator, so it misses TensorRT and torch.compile/cudagraph pools that
+    # allocate outside it — mem_get_info() sees the true footprint.
+    stop = threading.Event()
+    min_free = [torch.cuda.mem_get_info()[0]]
+
+    def poll():
+        while not stop.is_set():
+            free = torch.cuda.mem_get_info()[0]
+            if free < min_free[0]:
+                min_free[0] = free
+            time.sleep(0.001)
+
+    watcher = threading.Thread(target=poll, daemon=True)
+    watcher.start()
+
     times = []
     for _ in range(n_iters):
         s = torch.cuda.Event(enable_timing=True)
@@ -51,9 +74,12 @@ def timeit(fn, x, n_iters=30, warmup=8):
         e.record()
         torch.cuda.synchronize()
         times.append(s.elapsed_time(e))
+
+    stop.set()
+    watcher.join()
     med = statistics.median(times)
-    peak = torch.cuda.max_memory_allocated() / 1024 ** 3
-    return med, 1000.0 / med, peak
+    peak_gb = (_BASE_FREE - min_free[0]) / 1024 ** 3   # our footprint over baseline
+    return med, 1000.0 / med, peak_gb
 
 
 def build_trt_runner(onnx_path):
@@ -104,24 +130,40 @@ def main():
     args = ap.parse_args()
 
     assert torch.cuda.is_available(), "CUDA required"
+    global _BASE_FREE
+    torch.cuda.init()
+    _BASE_FREE = torch.cuda.mem_get_info()[0]   # free memory before we allocate anything
     print(f"GPU: {torch.cuda.get_device_name(0)} | torch {torch.__version__}")
-    print(f"workload: {args.width}x{args.height} -> {args.width*2}x{args.height*2}\n")
+    print(f"workload: {args.width}x{args.height} -> {args.width*2}x{args.height*2}")
+    print(f"baseline free VRAM: {_BASE_FREE/1024**3:.2f} GB (peak column = usage over this)\n")
 
     x16 = torch.randn(1, 3, args.height, args.width, device=DEVICE, dtype=torch.float16)
     rows = []
 
+    def free():
+        """Release cached allocations so each stage's peak reflects its own footprint."""
+        gc.collect()
+        torch.cuda.empty_cache()
+        torch.cuda.synchronize()
+
     # 1. eager fp16
     m = load_model(args.ckpt).to(DEVICE, torch.float16)
     rows.append(("torch fp16 (eager)", *timeit(m, x16, args.iters)))
+    del m
+    free()
 
     # 2. channels_last
     m_cl = load_model(args.ckpt).to(DEVICE, torch.float16).to(memory_format=torch.channels_last)
     x_cl = x16.to(memory_format=torch.channels_last)
     rows.append(("+ channels_last", *timeit(m_cl, x_cl, args.iters)))
+    del m_cl, x_cl
+    free()
 
     # 3. torch.compile
     m_c = torch.compile(load_model(args.ckpt).to(DEVICE, torch.float16), mode="max-autotune")
     rows.append(("+ torch.compile", *timeit(m_c, x16, args.iters)))
+    del m_c
+    free()
 
     # 4. TensorRT fp16
     if args.onnx:
